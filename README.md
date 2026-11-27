@@ -37,12 +37,12 @@ If a job exits non-zero, or its output matches certain error strings (including 
 | `jobs/questrade.js` | Fetches CAD `totalEquity` for mapped Questrade accounts and writes `balance_current`. Refresh tokens are rotated on every use and saved under `data/`. | Hard-coded by Questrade account number (last four digits) to an Actual account name, ignoring a leading sync prefix. See the table below. | Daily | `CASS_QUESTRADE`, `JASON_QUESTRADE` (seed refresh tokens only; after the first successful run the file in `data/` is used first). |
 | `jobs/interest.js` | Adds a cleared interest transaction using the payee `INTEREST_PAYEE_NAME` (default `Loan Interest`). If the note also has `balance_update:true`, it updates `balance_current` too. | Every open account whose note has both `interestRate:` and `interestDay:`. | 1st | `INTEREST_PAYEE_NAME` (optional) |
 | `jobs/zestimate.js` | Fetches a Zillow Zestimate through HasData, optionally applies `sellingCostAdjustment`, and writes `balance_current`. If a listing has no Zestimate, that account is skipped; the job does not mark a sync prefix. | Open accounts whose note contains `zestimate:` followed by a Zillow property URL. | 5th and 20th | `HASDATA_API_KEY`. `ZESTIMATE_PAYEE_NAME` is in `example.env` but this job does not use it (it does not post a transaction). |
-| `jobs/servicemac.js` | Fetches unpaid principal from Valon GraphQL and writes `balance_current` as a negative number of cents. **Currently broken.** See [Troubleshooting](#troubleshooting). | Every open account whose note contains `servicemac:`. | 5th and 20th | `SERVICEMAC_EMAIL`, `SERVICEMAC_PASSWORD`, `SERVICEMAC_FIREBASE_API_KEY`, `SERVICEMAC_FIREBASE_TENANT_ID` (optional; the script has a default), `SERVICEMAC_TENANT_SID`, `SERVICEMAC_LOAN_SID`. `SERVICEMAC_BORROWER_SID` is in `example.env` but this job does not use it. |
+| `jobs/servicemac.js` | Logs in to the ServiceMac portal with headless Chromium (Playwright) through Valon's Auth0 login at `id.valon.com`, captures the access token, fetches unpaid principal from Valon GraphQL, and writes `balance_current` as a negative number of cents. On a login failure it saves `cache/servicemac-fail.png`. | Every open account whose note contains `servicemac:`. | 5th and 20th | `SERVICEMAC_EMAIL`, `SERVICEMAC_PASSWORD`, `SERVICEMAC_TENANT_SID`, `SERVICEMAC_LOAN_SID`. Optional: `SERVICEMAC_LOGIN_URL` (default `https://lakeview.servicemacusa.com/homeowner/servicemac/login`). `SERVICEMAC_BORROWER_SID` is in `example.env` but this job does not use it. |
 | `jobs/finley.js` | Reads Finley's odometer from Home Assistant, prices a trade-in (or private-party) value from KBB, writes `balance_current`, and stores `mileage:` plus `last_updated:` on the account note. | The open account named `Finley` (ignoring a leading sync prefix). Not a note key. | 5th and 20th | `HA_URL`, `HA_TOKEN`, `FINLEY_KBB_URL`. Optional: `FINLEY_ODOMETER_ENTITY` (default `sensor.finley_odometer`), `FINLEY_PRICE_TYPE`, `FINLEY_CONDITION`. `FINLEY_KBB_URL` must include `vehicleid`. Prefer `zipcode=` on that URL; `statecode=` alone is filled in as that state's capital ZIP. |
 | `jobs/cadhome.js` | Does not fetch a home value itself. It reads bot-written tags on the account note (`value:` and `last_fetched:`, expected on the 1st and 15th) and, if `last_fetched` is newer than `last_updated`, writes `balance_current`. | The open account named `CAD Home Value` (ignoring a leading sync prefix). | 5th and 20th | Actual server vars only. |
 | `jobs/backup.js` | Exports the budget as a zip with the Actual API, copies it to Google Drive with rclone, and deletes remote zips older than `BACKUP_KEEP_DAYS` (default 30; `0` keeps all). Filenames look like `backup.<sync-id>.YYYYMMDD.zip`, with the date in America/Chicago. | The budget from `ACTUAL_SYNC_ID` or `ACTUAL_BUDGET_ID`. | Daily, last in `run.sh` | `RCLONE_REMOTE` (default `gdrive`), `RCLONE_REMOTE_DIR` (default `backups/actual`), `BACKUP_KEEP_DAYS`. The container expects the host rclone config at `~/.config/rclone`, mounted into `/home/node/.config/rclone`. |
 
-Unused scripts under `_unused/` (`kbb.js`, `rentcast.js`, `sync-bitcoin.js`, `sync-crypto.js`, `track-investments.js`) are not wired into `run.sh`. The image still installs Chrome and ChromeDriver, but no job in `jobs/` uses Selenium.
+Unused scripts under `_unused/` (`kbb.js`, `rentcast.js`, `sync-bitcoin.js`, `sync-crypto.js`, `track-investments.js`) are not wired into `run.sh`. The image still installs Chrome and ChromeDriver, but no job in `jobs/` uses Selenium. ServiceMac uses Playwright's own headless Chromium, installed in the Dockerfile; keep that version in sync with `playwright` in `package.json`.
 
 ### Interest note tags
 
@@ -168,7 +168,7 @@ Each run starts with a date banner. Example:
 
 ```
 cd /volume1/docker/actual-helpers
-grep -n -E "=== |ServiceMac|invalid-id-token|Guideline|Plaid|Questrade|Finley" budget-sync.log | tail -n 80
+grep -n -E "=== |ServiceMac|Valon|Guideline|Plaid|Questrade|Finley" budget-sync.log | tail -n 80
 ```
 
 ## Status markers
@@ -177,10 +177,10 @@ Some jobs rename an Actual account with a `✓` prefix on success or a `Ｘ` pre
 
 Behavior is not the same in every job:
 
-- `simplefin`, `guideline`, `plaid`, and `questrade` only change a name that already starts with `✓` or `Ｘ`. They will not add a prefix to a plain account name.
+- `simplefin`, `guideline`, `plaid`, `questrade`, and `servicemac` only change a name that already starts with `✓` or `Ｘ`. They will not add a prefix to a plain account name.
 - `finley` and `cadhome` always set a prefix when they run.
 - `interest` sets a prefix only when the note has `balance_update:true`, and it will add one if it was missing.
-- `servicemac` and `zestimate` do not set these prefixes at all. A ServiceMac failure will not put `Ｘ` on the mortgage account.
+- `zestimate` does not set these prefixes at all.
 
 Successful jobs also write or refresh a `last_updated:` stamp on the account note (Central Time). Finley also writes `mileage:`.
 
@@ -214,7 +214,13 @@ The container entrypoint is `tail -f /dev/null`; it stays up so you can `docker 
 
 ## Troubleshooting
 
-**ServiceMac fails with `auth/invalid-id-token`.** In September 2026 ServiceMac / Valon moved borrower login from Firebase to Auth0 at `id.valon.com`. The job still signs in to Firebase successfully, then Valon's GraphQL API rejects that Firebase id token with `The authentication token is invalid. Re-authenticate to continue.` A direct Auth0 password grant is not allowed for the borrower web client. Changing env values will not fix this; `servicemac.js` needs to be rewritten to log in through a headless browser and capture the Auth0 access token the portal uses. Until then, the job will fail on the 5th and 20th and Home Assistant will notify.
+**ServiceMac login fails.** Valon moved borrower login from Firebase to Auth0 (`id.valon.com`) in September 2026 and does not allow a direct password grant, so the job logs in through the portal with headless Chromium each run. When it fails it prints the reason, marks the mortgage account `Ｘ` (if it already uses a prefix), and saves a screenshot of the last page to `cache/servicemac-fail.png` on the host.
+
+- `Valon login failed: Wrong email or password`: fix `SERVICEMAC_EMAIL` / `SERVICEMAC_PASSWORD` in `.env`, then recreate the container.
+- `Valon login needs MFA / verification`: Valon asked for a code. The job cannot answer MFA; turn it off for this login or sign in once by hand, then re-run.
+- `Timed out waiting for the Valon access token`: open the screenshot to see where it stopped. If the portal's login page changed, update the selectors in `jobs/servicemac.js` (or `SERVICEMAC_LOGIN_URL`).
+- `Valon GraphQL: ...`: login worked but the API call failed. Check `SERVICEMAC_TENANT_SID` and `SERVICEMAC_LOAN_SID`.
+- `Executable doesn't exist` / browser launch errors: the image is missing Playwright Chromium. Rebuild or pull the image and recreate the container.
 
 **Plaid login expired.** `status` or `import` will say the bank needs re-authentication. Run `update` with the bank name, complete the browser flow, then re-run `import`.
 
@@ -279,11 +285,10 @@ Names only. See `example.env` for comments and defaults. Required vs optional is
 
 - `SERVICEMAC_EMAIL`
 - `SERVICEMAC_PASSWORD`
-- `SERVICEMAC_FIREBASE_API_KEY`
-- `SERVICEMAC_FIREBASE_TENANT_ID`
 - `SERVICEMAC_TENANT_SID`
 - `SERVICEMAC_BORROWER_SID` (unused by the current job)
 - `SERVICEMAC_LOAN_SID`
+- `SERVICEMAC_LOGIN_URL` (optional)
 
 **Guideline**
 

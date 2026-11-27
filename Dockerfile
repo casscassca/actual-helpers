@@ -32,6 +32,12 @@ RUN ARCH=$(dpkg --print-architecture) && \
     chmod +x /usr/local/bin/rclone && \
     rm /tmp/rclone.zip
 
+# Playwright headless Chromium + system deps (ServiceMac's Valon login).
+# Keep the version in sync with "playwright" in package.json.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npx -y playwright@1.65.1 install --with-deps --only-shell chromium && \
+    rm -rf /var/lib/apt/lists/* /root/.npm
+
 # Don't run as root
 USER node
 

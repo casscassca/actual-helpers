@@ -1,6 +1,7 @@
 # Actual Budget cache
 simplefin.credentials
 /cache/*/
+/cache/servicemac-fail.png
 
 # Runtime secrets / tokens (keep data/.gitkeep)
 /data/*

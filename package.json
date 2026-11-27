@@ -29,6 +29,7 @@
     "meow": "^7.0.1",
     "otpauth": "^9.5.1",
     "plaid": "^23.0.0",
+    "playwright": "1.65.1",
     "readline-sync": "^1.4.10",
     "selenium-webdriver": "^4.27.0",
     "terminal-link": "^2.1.1"
