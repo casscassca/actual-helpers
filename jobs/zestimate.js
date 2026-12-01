@@ -1,5 +1,12 @@
 const api = require('@actual-app/api');
-const { closeBudget, getAccountNote, getTagValue, openBudget, stampAccountLastUpdated } = require('../lib/actual');
+const {
+    closeBudget,
+    getAccountNote,
+    getTagValue,
+    openBudget,
+    setSyncStatusPrefix,
+    stampAccountLastUpdated,
+} = require('../lib/actual');
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
 
 async function getZestimate(zillowUrl) {
@@ -20,35 +27,58 @@ async function getZestimate(zillowUrl) {
 
 (async function() {
     await openBudget();
-    const accounts = await api.getAccounts();
-    for (const account of accounts) {
-        if (account.closed) continue;
-        const note = await getAccountNote(account);
-        if (!note || !note.includes('zestimate:')) continue;
+    let failed = false;
+    try {
+        const accounts = await api.getAccounts();
+        for (const account of accounts) {
+            if (account.closed) continue;
+            const note = await getAccountNote(account);
+            if (!note || !note.includes('zestimate:')) continue;
 
-        const zillowUrl = getTagValue(note, 'zestimate');
-        console.log('Fetching Zestimate for account:', account.name);
+            const zillowUrl = getTagValue(note, 'zestimate');
+            console.log('Fetching Zestimate for account:', account.name);
 
-        const zestimate = await getZestimate(zillowUrl);
-        if (!zestimate) {
-            console.log('Unable to get Zestimate, skipping');
-            continue;
+            let zestimate;
+            try {
+                zestimate = await getZestimate(zillowUrl);
+            } catch (err) {
+                console.error(err.message || err);
+                await setSyncStatusPrefix(account, false);
+                failed = true;
+                continue;
+            }
+
+            if (!zestimate) {
+                console.error('Unable to get Zestimate');
+                await setSyncStatusPrefix(account, false);
+                failed = true;
+                continue;
+            }
+
+            let sellingCostAdjustment = 0;
+            if (note.includes('sellingCostAdjustment:')) {
+                sellingCostAdjustment = parseFloat(getTagValue(note, 'sellingCostAdjustment'));
+            }
+
+            const adjustedValue = zestimate * (1 - sellingCostAdjustment);
+
+            console.log('Zestimate:', zestimate);
+            console.log('Selling cost adjustment:', sellingCostAdjustment);
+            console.log('Adjusted value:', adjustedValue);
+
+            await api.updateAccount(account.id, { balance_current: Math.round(adjustedValue * 100) });
+            await stampAccountLastUpdated(account);
+            await setSyncStatusPrefix(account, true);
+            console.log('Updated balance_current to', adjustedValue);
         }
-
-        let sellingCostAdjustment = 0;
-        if (note.includes('sellingCostAdjustment:')) {
-            sellingCostAdjustment = parseFloat(getTagValue(note, 'sellingCostAdjustment'));
-        }
-
-        const adjustedValue = zestimate * (1 - sellingCostAdjustment);
-
-        console.log('Zestimate:', zestimate);
-        console.log('Selling cost adjustment:', sellingCostAdjustment);
-        console.log('Adjusted value:', adjustedValue);
-
-        await api.updateAccount(account.id, { balance_current: Math.round(adjustedValue * 100) });
-        await stampAccountLastUpdated(account);
-        console.log('Updated balance_current to', adjustedValue);
+    } finally {
+        await closeBudget();
     }
-    await closeBudget();
-})();
+
+    if (failed) {
+        process.exit(1);
+    }
+})().catch((err) => {
+    console.error(err.message || err);
+    process.exit(1);
+});
